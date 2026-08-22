@@ -1,0 +1,122 @@
+name: Build Patched GameStudio
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "Branch, tag, or commit to build"
+        required: true
+        default: "fix-3363-material-reimport"
+        type: string
+
+      build_type:
+        description: "Build configuration"
+        required: true
+        default: "Debug"
+        type: choice
+        options:
+          - Debug
+          - Release
+
+jobs:
+  build:
+    name: Build patched GameStudio
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 90
+
+    steps:
+      - name: Checkout patched Stride source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          lfs: true
+          submodules: true
+          fetch-depth: 0
+
+      - name: Show source revision
+        shell: pwsh
+        run: |
+          Write-Host "Building ref: ${{ inputs.source_ref }}"
+          git status
+          git log -1 --oneline
+
+      - name: Build Stride
+        shell: pwsh
+        run: |
+          dotnet build build\Stride.slnx `
+            -nr:false `
+            -v:m `
+            -p:WarningLevel=0 `
+            -p:Configuration=${{ inputs.build_type }} `
+            -p:StridePlatforms=Windows `
+            -p:StrideGraphicsApiDependentBuildAll=true `
+            -p:StrideSkipUnitTests=true `
+            -p:StrideSkipAutoPack=true
+
+      - name: Find and package GameStudio
+        shell: pwsh
+        run: |
+          $searchRoot = Join-Path $env:GITHUB_WORKSPACE "sources\editor\Stride.GameStudio\bin"
+
+          Write-Host "Searching for Stride.GameStudio.exe under:"
+          Write-Host $searchRoot
+
+          $exe = Get-ChildItem `
+            -Path $searchRoot `
+            -Recurse `
+            -File `
+            -Filter "Stride.GameStudio.exe" `
+            -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+
+          if (-not $exe) {
+              Write-Host "GameStudio executable was not found."
+              Write-Host "Contents of GameStudio bin directory:"
+
+              if (Test-Path $searchRoot) {
+                  Get-ChildItem $searchRoot -Recurse | Select-Object FullName
+              }
+
+              throw "Stride.GameStudio.exe was not produced by the build."
+          }
+
+          Write-Host "Found GameStudio:"
+          Write-Host $exe.FullName
+
+          $stage = Join-Path $env:GITHUB_WORKSPACE "artifacts\GameStudio"
+
+          if (Test-Path $stage) {
+              Remove-Item $stage -Recurse -Force
+          }
+
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+
+          Write-Host "Copying complete GameStudio output directory..."
+          Copy-Item `
+            -Path (Join-Path $exe.Directory.FullName "*") `
+            -Destination $stage `
+            -Recurse `
+            -Force
+
+          $commit = git rev-parse HEAD
+
+          @"
+          Stride patched GameStudio build
+
+          Source ref: ${{ inputs.source_ref }}
+          Commit: $commit
+          Configuration: ${{ inputs.build_type }}
+          Build run: ${{ github.run_id }}
+          "@ | Set-Content (Join-Path $stage "PATCHED-BUILD-INFO.txt")
+
+          Write-Host "Packaged files:"
+          Get-ChildItem $stage | Select-Object Name, Length
+
+      - name: Upload patched GameStudio
+        uses: actions/upload-artifact@v4
+        with:
+          name: Stride-Patched-GameStudio-${{ inputs.build_type }}
+          path: artifacts/GameStudio
+          if-no-files-found: error
+          retention-days: 14
