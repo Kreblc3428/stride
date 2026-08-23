@@ -25,10 +25,6 @@ jobs:
     timeout-minutes: 120
 
     steps:
-      # ------------------------------------------------------------
-      # Checkout
-      # ------------------------------------------------------------
-
       - name: Checkout patched Stride source
         uses: actions/checkout@v4
         with:
@@ -46,14 +42,6 @@ jobs:
           git status
           git log -1 --oneline
 
-      # ------------------------------------------------------------
-      # Build Stride
-      #
-      # IMPORTANT:
-      # Do NOT add StrideSkipAutoPack=true here.
-      # We need the development NuGet packages.
-      # ------------------------------------------------------------
-
       - name: Build Stride and packages
         shell: pwsh
         run: |
@@ -69,10 +57,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
               throw "Stride build failed."
           }
-
-      # ------------------------------------------------------------
-      # Verify locally-built Stride packages
-      # ------------------------------------------------------------
 
       - name: Verify Stride packages
         shell: pwsh
@@ -142,10 +126,6 @@ jobs:
           Write-Host "Templates:"
           Write-Host $templates.FullName
 
-      # ------------------------------------------------------------
-      # Determine Stride version
-      # ------------------------------------------------------------
-
       - name: Determine Stride package version
         id: strideversion
         shell: pwsh
@@ -169,10 +149,6 @@ jobs:
           Write-Host $version
 
           "version=$version" >> $env:GITHUB_OUTPUT
-
-      # ------------------------------------------------------------
-      # Find GameStudio executable
-      # ------------------------------------------------------------
 
       - name: Find GameStudio
         id: gamestudio
@@ -204,10 +180,6 @@ jobs:
 
           "directory=$($exe.Directory.FullName)" >> $env:GITHUB_OUTPUT
 
-      # ------------------------------------------------------------
-      # Create output directory
-      # ------------------------------------------------------------
-
       - name: Stage GameStudio
         shell: pwsh
         run: |
@@ -235,13 +207,6 @@ jobs:
             -Destination $stage `
             -Recurse `
             -Force
-
-      # ------------------------------------------------------------
-      # Build a portable NuGet package store.
-      #
-      # This project is deliberately created OUTSIDE the Stride
-      # repository so it does not inherit Stride's PackageSourceMapping.
-      # ------------------------------------------------------------
 
       - name: Create portable NuGet package cache
         shell: pwsh
@@ -298,7 +263,8 @@ jobs:
           <Project Sdk="Microsoft.NET.Sdk">
 
             <PropertyGroup>
-              <TargetFramework>net10.0</TargetFramework>
+              <TargetFramework>net10.0-windows7.0</TargetFramework>
+              <EnableWindowsTargeting>true</EnableWindowsTargeting>
             </PropertyGroup>
 
             <ItemGroup>
@@ -321,13 +287,6 @@ jobs:
           "@ | Set-Content `
             -Path $projectFile `
             -Encoding UTF8
-
-          # --------------------------------------------------------
-          # Isolated NuGet.Config.
-          #
-          # This prevents the PackageSourceMapping from the Stride
-          # repository from affecting this temporary project.
-          # --------------------------------------------------------
 
           $localFeed = Join-Path `
             $env:GITHUB_WORKSPACE `
@@ -395,17 +354,6 @@ jobs:
             Sort-Object Name |
             Select-Object Name
 
-      # ------------------------------------------------------------
-      # NuGet.org also contains Stride 4.4.0.
-      #
-      # Regardless of which source NuGet selected during dependency
-      # resolution, overwrite all installed Stride.* package contents
-      # with the packages BUILT FROM THIS PATCHED SOURCE TREE.
-      #
-      # This guarantees GameStudio is using our patched
-      # Stride.Assets.Models and Stride.Assets.Presentation.
-      # ------------------------------------------------------------
-
       - name: Replace Stride packages with patched local packages
         shell: pwsh
         run: |
@@ -435,7 +383,7 @@ jobs:
                 $_.Name -notlike "*.symbols.nupkg"
             }
 
-          Write-Host "Replacing installed Stride packages with locally-built packages:"
+          Write-Host "Replacing installed Stride packages with patched local builds:"
           Write-Host ""
 
           foreach ($nupkg in $localPackages) {
@@ -458,8 +406,6 @@ jobs:
                 $packages `
                 "$packageIdLower\$version"
 
-              # Only replace packages actually present in the
-              # dependency graph of GameStudio/template packages.
               if (-not (Test-Path $target)) {
                   continue
               }
@@ -472,7 +418,6 @@ jobs:
                   $true
               )
 
-              # Also replace the cached nupkg itself where present.
               $cachedNupkg = Join-Path `
                 $target `
                 "$packageIdLower.$version.nupkg"
@@ -482,10 +427,6 @@ jobs:
                 $cachedNupkg `
                 -Force
           }
-
-      # ------------------------------------------------------------
-      # Verify the exact Stride package files GameStudio needs.
-      # ------------------------------------------------------------
 
       - name: Verify required package contents
         shell: pwsh
@@ -499,10 +440,6 @@ jobs:
             ".nuget-packages"
 
           $version = "${{ steps.strideversion.outputs.version }}"
-
-          # --------------------------------------------------------
-          # Stride.Assets.Presentation
-          # --------------------------------------------------------
 
           $presentationRoot = Join-Path `
             $packages `
@@ -523,12 +460,8 @@ jobs:
               throw "Stride.Assets.Presentation.sdpkg is missing."
           }
 
-          Write-Host "Found patched Presentation package:"
+          Write-Host "Found Presentation package:"
           Write-Host $presentationSdpkg.FullName
-
-          # --------------------------------------------------------
-          # Stride.SpriteStudio.Offline
-          # --------------------------------------------------------
 
           $spriteRoot = Join-Path `
             $packages `
@@ -553,10 +486,6 @@ jobs:
           Write-Host "Found SpriteStudio package:"
           Write-Host $spriteSdpkg.FullName
 
-          # --------------------------------------------------------
-          # Stride.Templates.Games
-          # --------------------------------------------------------
-
           $templatesRoot = Join-Path `
             $packages `
             "stride.templates.games\$version"
@@ -568,12 +497,6 @@ jobs:
           Write-Host ""
           Write-Host "Found Templates package:"
           Write-Host $templatesRoot
-
-      # ------------------------------------------------------------
-      # Launcher
-      #
-      # Point GameStudio at the package store included in the artifact.
-      # ------------------------------------------------------------
 
       - name: Create launcher
         shell: pwsh
@@ -603,10 +526,6 @@ jobs:
           '@ | Set-Content `
             -Encoding ASCII `
             (Join-Path $stage "Run-Patched-GameStudio.cmd")
-
-      # ------------------------------------------------------------
-      # Build information
-      # ------------------------------------------------------------
 
       - name: Add build information
         shell: pwsh
@@ -641,16 +560,13 @@ jobs:
 
               Run-Patched-GameStudio.cmd
 
-          Do not launch Stride.GameStudio.exe directly,
-          because the launcher sets NUGET_PACKAGES to the
-          portable package store included with this build.
+          Do not launch Stride.GameStudio.exe directly.
+
+          The launcher points NUGET_PACKAGES at the portable
+          package cache included with this build.
           "@ | Set-Content `
             -Encoding UTF8 `
             (Join-Path $stage "PATCHED-BUILD-INFO.txt")
-
-      # ------------------------------------------------------------
-      # Final sanity checks
-      # ------------------------------------------------------------
 
       - name: Final artifact verification
         shell: pwsh
@@ -661,34 +577,42 @@ jobs:
 
           $version = "${{ steps.strideversion.outputs.version }}"
 
-          $requiredFiles = @(
+          $gameStudio = Join-Path `
+            $stage `
+            "Stride.GameStudio.exe"
 
-              (Join-Path `
-                  $stage `
-                  "Stride.GameStudio.exe"),
+          $launcher = Join-Path `
+            $stage `
+            "Run-Patched-GameStudio.cmd"
 
-              (Join-Path `
-                  $stage `
-                  "Run-Patched-GameStudio.cmd"),
+          $info = Join-Path `
+            $stage `
+            "PATCHED-BUILD-INFO.txt"
 
-              (Join-Path `
-                  $stage `
-                  "PATCHED-BUILD-INFO.txt")
+          $packageCache = Join-Path `
+            $stage `
+            ".nuget-packages"
 
-          )
+          if (-not (Test-Path $gameStudio)) {
+              throw "Stride.GameStudio.exe is missing."
+          }
 
-          foreach ($file in $requiredFiles) {
+          if (-not (Test-Path $launcher)) {
+              throw "Run-Patched-GameStudio.cmd is missing."
+          }
 
-              if (-not (Test-Path $file)) {
-                  throw "Required artifact file missing: $file"
-              }
+          if (-not (Test-Path $info)) {
+              throw "PATCHED-BUILD-INFO.txt is missing."
+          }
 
+          if (-not (Test-Path $packageCache)) {
+              throw ".nuget-packages is missing."
           }
 
           $presentationSdpkg = Get-ChildItem `
             (Join-Path `
-                $stage `
-                ".nuget-packages\stride.assets.presentation\$version") `
+                $packageCache `
+                "stride.assets.presentation\$version") `
             -Recurse `
             -Filter "Stride.Assets.Presentation.sdpkg" `
             -ErrorAction SilentlyContinue |
@@ -698,29 +622,43 @@ jobs:
               throw "Final verification failed: Presentation sdpkg missing."
           }
 
+          $spriteSdpkg = Get-ChildItem `
+            (Join-Path `
+                $packageCache `
+                "stride.spritestudio.offline\$version") `
+            -Recurse `
+            -Filter "Stride.SpriteStudio.Offline.sdpkg" `
+            -ErrorAction SilentlyContinue |
+            Select-Object -First 1
+
+          if (-not $spriteSdpkg) {
+              throw "Final verification failed: SpriteStudio sdpkg missing."
+          }
+
           Write-Host ""
           Write-Host "============================================="
           Write-Host " ARTIFACT VERIFICATION PASSED"
           Write-Host "============================================="
           Write-Host ""
+
           Write-Host "GameStudio:"
-          Write-Host (Join-Path $stage "Stride.GameStudio.exe")
+          Write-Host $gameStudio
+
           Write-Host ""
           Write-Host "Launcher:"
-          Write-Host (Join-Path $stage "Run-Patched-GameStudio.cmd")
+          Write-Host $launcher
+
           Write-Host ""
           Write-Host "Package cache:"
-          Write-Host (Join-Path $stage ".nuget-packages")
+          Write-Host $packageCache
+
           Write-Host ""
-          Write-Host "Presentation:"
+          Write-Host "Presentation package:"
           Write-Host $presentationSdpkg.FullName
 
-      # ------------------------------------------------------------
-      # Upload artifact
-      #
-      # include-hidden-files is REQUIRED because the portable NuGet
-      # directory begins with a dot.
-      # ------------------------------------------------------------
+          Write-Host ""
+          Write-Host "SpriteStudio package:"
+          Write-Host $spriteSdpkg.FullName
 
       - name: Upload patched GameStudio
         uses: actions/upload-artifact@v4
